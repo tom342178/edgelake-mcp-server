@@ -47,6 +47,8 @@ pip install -r requirements.txt
 
 Configure the server using environment variables:
 
+**TODO:** Update so that node information can be provided dynamically
+
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `EDGELAKE_HOST` | EdgeLake node IP/hostname | `127.0.0.1` |

@@ -68,7 +68,15 @@ class EdgeLakeClient:
         if headers:
             request_headers.update(headers)
 
-        logger.debug(f"Executing {method} request: {command}")
+        # Log detailed request information
+        logger.info("=" * 80)
+        logger.info(f"HTTP REQUEST DETAILS:")
+        logger.info(f"  Method: {method}")
+        logger.info(f"  URL: {self.base_url}")
+        logger.info(f"  Headers:")
+        for key, value in request_headers.items():
+            logger.info(f"    {key}: {value}")
+        logger.info("=" * 80)
 
         try:
             if method.upper() == "GET":
@@ -467,6 +475,10 @@ class EdgeLakeClient:
 
         Example EdgeLake command:
             sql {database} format = {format} "{query}"
+
+        Note:
+            Uses 'destination: network' header to route query to Operator nodes
+            instead of executing locally on Query node.
         """
         logger.info(f"Executing query on '{database}': {query}")
 
@@ -474,7 +486,10 @@ class EdgeLakeClient:
             # Build EdgeLake SQL command
             command = f"sql {database} format = {output_format} \"{query}\""
 
-            result = await self._async_request("GET", command)
+            # Add destination: network header to route to Operator nodes
+            headers = {"destination": "network"}
+
+            result = await self._async_request("GET", command, headers)
 
             # Format result
             if isinstance(result, dict):
