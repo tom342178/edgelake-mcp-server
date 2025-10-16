@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "edgelake": {
+      "command": "python",
+      "args": ["/path/to/edgelake/mcp-server/server.py"],
+      "env": {
+        "EDGELAKE_HOST": "192.168.1.106",
+        "EDGELAKE_PORT": "32049",
+        "EDGELAKE_TIMEOUT": "30",
+        "LOG_LEVEL": "INFO"
+      }
+    }
+  }
+}
