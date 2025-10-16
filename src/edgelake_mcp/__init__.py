@@ -6,7 +6,7 @@ A Model Context Protocol server for EdgeLake distributed database.
 License: Mozilla Public License 2.0
 """
 
-__version__ = "1.0.7"
+__version__ = "1.1.0"
 __author__ = "EdgeLake"
 __license__ = "MPL-2.0"
 

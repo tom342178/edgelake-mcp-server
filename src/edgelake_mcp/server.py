@@ -19,13 +19,9 @@ import logging
 from typing import Any
 from mcp.server import Server
 from mcp.types import (
-    Resource,
     Tool,
     TextContent,
-    ImageContent,
-    EmbeddedResource,
 )
-from pydantic import AnyUrl
 
 # Local imports
 from edgelake_mcp import __version__
@@ -65,98 +61,45 @@ class EdgeLakeMCPServer:
         # Register handlers
         self._register_handlers()
 
+    def _resolve_node(self, arguments: dict) -> tuple[str | None, int | None]:
+        """
+        Resolve node parameters from arguments.
+
+        Priority:
+        1. If host and port are provided, use them directly
+        2. If node_name is provided, look it up in config
+        3. Otherwise, return None (will use client's default)
+
+        Args:
+            arguments: Tool arguments that may contain node_name, host, or port
+
+        Returns:
+            Tuple of (host, port) or (None, None) for default
+        """
+        # Check for direct host/port override
+        host = arguments.get("host")
+        port = arguments.get("port")
+
+        if host and port:
+            logger.info(f"Using manually specified node: {host}:{port}")
+            return (host, port)
+
+        # Check for node_name
+        node_name = arguments.get("node_name")
+        if node_name:
+            node = self.config.get_node(node_name)
+            if node:
+                logger.info(f"Using configured node '{node_name}': {node.host}:{node.port}")
+                return (node.host, node.port)
+            else:
+                raise ValueError(f"Node '{node_name}' not found in configuration. Use get_nodes tool to see available nodes.")
+
+        # Use default
+        logger.info(f"Using default node: {self.config.edgelake_host}:{self.config.edgelake_port}")
+        return (None, None)
+
     def _register_handlers(self):
         """Register all MCP protocol handlers"""
-
-        @self.server.list_resources()
-        async def list_resources() -> list[Resource]:
-            """
-            List all available resources (databases and tables).
-
-            Returns resources in the format:
-            - database://{database_name}/{table_name} - Individual table
-            - database://{database_name} - All tables in database
-            """
-            logger.info("Listing resources")
-
-            try:
-                # Get all databases
-                databases = await self.client.get_databases()
-                logger.info(f"Found {len(databases)} databases: {databases}")
-
-                resources = []
-
-                # For each database, get its tables and create resources
-                for db_name in databases:
-                    # Add database-level resource
-                    resources.append(Resource(
-                        uri=AnyUrl(f"database://{db_name}"),
-                        name=f"Database: {db_name}",
-                        description=f"All tables in database '{db_name}'",
-                        mimeType="application/json"
-                    ))
-
-                    # Get tables for this database
-                    tables = await self.client.get_tables(db_name)
-                    logger.info(f"Database '{db_name}' has {len(tables)} tables")
-
-                    # Add table-level resources
-                    for table_name in tables:
-                        resources.append(Resource(
-                            uri=AnyUrl(f"database://{db_name}/{table_name}"),
-                            name=f"{db_name}.{table_name}",
-                            description=f"Table '{table_name}' in database '{db_name}'",
-                            mimeType="application/json"
-                        ))
-
-                logger.info(f"Returning {len(resources)} resources")
-                return resources
-
-            except Exception as e:
-                logger.error(f"Error listing resources: {e}", exc_info=True)
-                # Return empty list on error rather than failing
-                return []
-
-        @self.server.read_resource()
-        async def read_resource(uri: AnyUrl) -> str:
-            """
-            Read a resource (table schema).
-
-            Args:
-                uri: Resource URI in format database://{database}/{table}
-
-            Returns:
-                JSON string containing the table schema
-            """
-            logger.info(f"Reading resource: {uri}")
-
-            try:
-                # Parse the URI
-                uri_str = str(uri)
-                if not uri_str.startswith("database://"):
-                    raise ValueError(f"Invalid URI scheme: {uri_str}")
-
-                path = uri_str[11:]  # Remove "database://"
-                parts = path.split("/")
-
-                if len(parts) == 1:
-                    # Database-level resource - return list of tables
-                    db_name = parts[0]
-                    tables = await self.client.get_tables(db_name)
-                    return f"Tables in database '{db_name}':\n" + "\n".join(f"  - {t}" for t in tables)
-
-                elif len(parts) == 2:
-                    # Table-level resource - return schema
-                    db_name, table_name = parts
-                    schema = await self.client.get_table_schema(db_name, table_name)
-                    return schema
-
-                else:
-                    raise ValueError(f"Invalid resource URI format: {uri_str}")
-
-            except Exception as e:
-                logger.error(f"Error reading resource {uri}: {e}", exc_info=True)
-                return f"Error reading resource: {str(e)}"
 
         @self.server.list_tools()
         async def list_tools() -> list[Tool]:
@@ -260,6 +203,15 @@ class EdgeLakeMCPServer:
                     }
                 ),
                 Tool(
+                    name="get_nodes",
+                    description="Get list of available EdgeLake nodes. Returns configured nodes with host, port, and default flag. Use this to discover which nodes are available before querying.",
+                    inputSchema={
+                        "type": "object",
+                        "properties": {},
+                        "required": []
+                    }
+                ),
+                Tool(
                     name="list_databases",
                     description="List all available databases in EdgeLake. Use this to discover what databases are available before querying.",
                     inputSchema={
@@ -323,6 +275,8 @@ class EdgeLakeMCPServer:
                     return await self._get_node_status(arguments)
                 elif name == "server_info":
                     return await self._get_server_info(arguments)
+                elif name == "get_nodes":
+                    return await self._get_nodes(arguments)
                 elif name == "list_databases":
                     return await self._list_databases(arguments)
                 elif name == "list_tables":
@@ -344,7 +298,7 @@ class EdgeLakeMCPServer:
         Execute SQL query against EdgeLake.
 
         Args:
-            arguments: Query parameters including database, table, filters, etc.
+            arguments: Query parameters including database, table, filters, and optional node_name, host, or port
 
         Returns:
             List containing TextContent with query results
@@ -358,10 +312,15 @@ class EdgeLakeMCPServer:
             database = arguments.get("database")
             output_format = arguments.get("format", "json")
 
+            # Resolve node parameters
+            host, port = self._resolve_node(arguments)
+
             result = await self.client.execute_query(
                 database=database,
                 query=sql_query,
-                output_format=output_format
+                output_format=output_format,
+                host=host,
+                port=port
             )
 
             return [TextContent(
@@ -377,11 +336,17 @@ class EdgeLakeMCPServer:
         """
         Get EdgeLake node status.
 
+        Args:
+            arguments: May contain node_name, host, or port
+
         Returns:
             List containing TextContent with node status
         """
         try:
-            status = await self.client.get_node_status()
+            # Resolve node parameters
+            host, port = self._resolve_node(arguments)
+
+            status = await self.client.get_node_status(host=host, port=port)
             return [TextContent(
                 type="text",
                 text=status
@@ -416,9 +381,40 @@ class EdgeLakeMCPServer:
             text=json.dumps(info, indent=2)
         )]
 
+    async def _get_nodes(self, arguments: dict) -> list[TextContent]:
+        """
+        Get list of available EdgeLake nodes.
+
+        Returns:
+            List containing TextContent with node configurations
+        """
+        import json
+
+        try:
+            # Convert nodes to dictionary format
+            nodes_list = [node.to_dict() for node in self.config.nodes]
+
+            result = {
+                "nodes": nodes_list,
+                "count": len(nodes_list),
+                "hint": "Use 'node_name' parameter in queries to specify which node to use, or provide 'host' and 'port' to connect to an unlisted node. If not specified, the default node will be used."
+            }
+
+            return [TextContent(
+                type="text",
+                text=json.dumps(result, indent=2)
+            )]
+
+        except Exception as e:
+            logger.error(f"Failed to get nodes: {e}", exc_info=True)
+            raise
+
     async def _list_databases(self, arguments: dict) -> list[TextContent]:
         """
         List all available databases.
+
+        Args:
+            arguments: May contain node_name, host, or port
 
         Returns:
             List containing TextContent with database names
@@ -426,7 +422,10 @@ class EdgeLakeMCPServer:
         import json
 
         try:
-            databases = await self.client.get_databases()
+            # Resolve node parameters
+            host, port = self._resolve_node(arguments)
+
+            databases = await self.client.get_databases(host=host, port=port)
             result = {
                 "databases": databases,
                 "count": len(databases)
@@ -444,7 +443,7 @@ class EdgeLakeMCPServer:
         List all tables in a specific database.
 
         Args:
-            arguments: Must contain 'database' key
+            arguments: Must contain 'database' key, may contain node_name, host, or port
 
         Returns:
             List containing TextContent with table names
@@ -456,7 +455,10 @@ class EdgeLakeMCPServer:
             if not database:
                 raise ValueError("database parameter is required")
 
-            tables = await self.client.get_tables(database)
+            # Resolve node parameters
+            host, port = self._resolve_node(arguments)
+
+            tables = await self.client.get_tables(database, host=host, port=port)
             result = {
                 "database": database,
                 "tables": tables,
@@ -475,7 +477,7 @@ class EdgeLakeMCPServer:
         Get the schema (column definitions) for a specific table.
 
         Args:
-            arguments: Must contain 'database' and 'table' keys
+            arguments: Must contain 'database' and 'table' keys, may contain node_name, host, or port
 
         Returns:
             List containing TextContent with table schema
@@ -489,7 +491,10 @@ class EdgeLakeMCPServer:
             if not table:
                 raise ValueError("table parameter is required")
 
-            schema = await self.client.get_table_schema(database, table)
+            # Resolve node parameters
+            host, port = self._resolve_node(arguments)
+
+            schema = await self.client.get_table_schema(database, table, host=host, port=port)
             return [TextContent(
                 type="text",
                 text=schema

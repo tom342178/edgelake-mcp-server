@@ -44,7 +44,14 @@ class EdgeLakeClient:
 
         logger.info(f"EdgeLake client initialized: {self.base_url}")
 
-    def _execute_request(self, method: str, command: str, headers: Optional[Dict[str, str]] = None) -> Any:
+    def _execute_request(
+        self,
+        method: str,
+        command: str,
+        headers: Optional[Dict[str, str]] = None,
+        host: Optional[str] = None,
+        port: Optional[int] = None
+    ) -> Any:
         """
         Execute HTTP request to EdgeLake (synchronous, runs in thread pool).
 
@@ -52,6 +59,8 @@ class EdgeLakeClient:
             method: HTTP method (GET, POST, etc.)
             command: EdgeLake command to execute
             headers: Optional additional headers
+            host: Optional host override (uses default if not specified)
+            port: Optional port override (uses default if not specified)
 
         Returns:
             Response data (parsed JSON or text)
@@ -59,6 +68,11 @@ class EdgeLakeClient:
         Raises:
             Exception: On request failure
         """
+        # Use provided host/port or fall back to default
+        target_host = host if host is not None else self.host
+        target_port = port if port is not None else self.port
+        target_url = f"http://{target_host}:{target_port}"
+
         # Build headers for EdgeLake REST API
         request_headers = {
             "User-Agent": "anylog",
@@ -72,7 +86,7 @@ class EdgeLakeClient:
         logger.info("=" * 80)
         logger.info(f"HTTP REQUEST DETAILS:")
         logger.info(f"  Method: {method}")
-        logger.info(f"  URL: {self.base_url}")
+        logger.info(f"  URL: {target_url}")
         logger.info(f"  Headers:")
         for key, value in request_headers.items():
             logger.info(f"    {key}: {value}")
@@ -81,14 +95,14 @@ class EdgeLakeClient:
         try:
             if method.upper() == "GET":
                 response = requests.get(
-                    url=self.base_url,
+                    url=target_url,
                     headers=request_headers,
                     timeout=self.timeout,
                     verify=False
                 )
             elif method.upper() == "POST":
                 response = requests.post(
-                    url=self.base_url,
+                    url=target_url,
                     headers=request_headers,
                     timeout=self.timeout,
                     verify=False
@@ -120,7 +134,14 @@ class EdgeLakeClient:
             logger.error(f"Unexpected error executing command '{command}': {e}")
             raise
 
-    async def _async_request(self, method: str, command: str, headers: Optional[Dict[str, str]] = None) -> Any:
+    async def _async_request(
+        self,
+        method: str,
+        command: str,
+        headers: Optional[Dict[str, str]] = None,
+        host: Optional[str] = None,
+        port: Optional[int] = None
+    ) -> Any:
         """
         Execute HTTP request asynchronously using thread pool.
 
@@ -128,6 +149,8 @@ class EdgeLakeClient:
             method: HTTP method
             command: EdgeLake command
             headers: Optional headers
+            host: Optional host override
+            port: Optional port override
 
         Returns:
             Response data
@@ -138,12 +161,18 @@ class EdgeLakeClient:
             self._execute_request,
             method,
             command,
-            headers
+            headers,
+            host,
+            port
         )
 
-    async def get_databases(self) -> List[str]:
+    async def get_databases(self, host: Optional[str] = None, port: Optional[int] = None) -> List[str]:
         """
         Get list of all user-accessible databases from blockchain.
+
+        Args:
+            host: Optional host override
+            port: Optional port override
 
         Returns:
             List of database names
@@ -154,7 +183,7 @@ class EdgeLakeClient:
         logger.info("Fetching databases from blockchain")
 
         try:
-            result = await self._async_request("GET", "blockchain get table")
+            result = await self._async_request("GET", "blockchain get table", None, host, port)
 
             # Log the raw response for debugging
             logger.info(f"blockchain get table response type: {type(result)}")
@@ -294,12 +323,14 @@ class EdgeLakeClient:
 
         return sorted(list(databases))
 
-    async def get_tables(self, database: str) -> List[str]:
+    async def get_tables(self, database: str, host: Optional[str] = None, port: Optional[int] = None) -> List[str]:
         """
         Get list of tables in a database using blockchain get table.
 
         Args:
             database: Database name
+            host: Optional host override
+            port: Optional port override
 
         Returns:
             List of table names
@@ -311,7 +342,7 @@ class EdgeLakeClient:
 
         try:
             # Use blockchain get table to get all tables, then filter for this database
-            result = await self._async_request("GET", "blockchain get table")
+            result = await self._async_request("GET", "blockchain get table", None, host, port)
 
             # Parse result
             if isinstance(result, str):
@@ -429,13 +460,15 @@ class EdgeLakeClient:
 
         return tables
 
-    async def get_table_schema(self, database: str, table: str) -> str:
+    async def get_table_schema(self, database: str, table: str, host: Optional[str] = None, port: Optional[int] = None) -> str:
         """
         Get schema for a specific table.
 
         Args:
             database: Database name
             table: Table name
+            host: Optional host override
+            port: Optional port override
 
         Returns:
             JSON string containing table schema
@@ -447,7 +480,7 @@ class EdgeLakeClient:
 
         try:
             command = f'get columns where dbms="{database}" and table="{table}" and format=json'
-            result = await self._async_request("GET", command)
+            result = await self._async_request("GET", command, None, host, port)
 
             # Format result as JSON string
             if isinstance(result, dict):
@@ -461,7 +494,14 @@ class EdgeLakeClient:
             logger.error(f"Failed to get schema for '{database}.{table}': {e}")
             raise
 
-    async def execute_query(self, database: str, query: str, output_format: str = "json") -> str:
+    async def execute_query(
+        self,
+        database: str,
+        query: str,
+        output_format: str = "json",
+        host: Optional[str] = None,
+        port: Optional[int] = None
+    ) -> str:
         """
         Execute SQL query against EdgeLake.
 
@@ -469,6 +509,8 @@ class EdgeLakeClient:
             database: Database name
             query: SQL query to execute
             output_format: Output format ('json' or 'table')
+            host: Optional host override
+            port: Optional port override
 
         Returns:
             Query results as formatted string
@@ -489,7 +531,7 @@ class EdgeLakeClient:
             # Add destination: network header to route to Operator nodes
             headers = {"destination": "network"}
 
-            result = await self._async_request("GET", command, headers)
+            result = await self._async_request("GET", command, headers, host, port)
 
             # Format result
             if isinstance(result, dict):
@@ -503,9 +545,13 @@ class EdgeLakeClient:
             logger.error(f"Query execution failed: {e}")
             raise
 
-    async def get_node_status(self) -> str:
+    async def get_node_status(self, host: Optional[str] = None, port: Optional[int] = None) -> str:
         """
         Get EdgeLake node status.
+
+        Args:
+            host: Optional host override
+            port: Optional port override
 
         Returns:
             Node status information as JSON string
@@ -516,7 +562,7 @@ class EdgeLakeClient:
         logger.info("Fetching node status")
 
         try:
-            result = await self._async_request("GET", "get status")
+            result = await self._async_request("GET", "get status", None, host, port)
 
             if isinstance(result, dict):
                 return json.dumps(result, indent=2)
